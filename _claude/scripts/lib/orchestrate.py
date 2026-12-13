@@ -34,6 +34,8 @@ LOCAL_CLAUDE_PATHS = [
 
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _WORKSPACE_ID = re.compile(r"[A-Za-z0-9_-]+")
+_GROUP = re.compile(r"[a-z][a-z0-9-]{0,19}")
+SCOPES = ("repo", "global")
 _ORCH_PROMPT = re.compile(r"/orch(\s|$)")
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
@@ -145,9 +147,61 @@ def _copy_local_claude_files(root, worktree):
     return copied
 
 
-def dispatch(root, slug, herdr, base=BRIEFS_DIR):
+def group_label(group, scope, root):
+    if not _GROUP.fullmatch(group or ""):
+        raise ValueError(f"group は [a-z0-9-] で 20 文字以内、先頭は英字にしてください: {group!r}")
+    if scope not in SCOPES:
+        raise ValueError(f"scope は {' / '.join(SCOPES)} のどちらかにしてください: {scope!r}")
+    return group if scope == "global" else f"{group}:{os.path.basename(root)}"
+
+
+def _groups_file(groups_base):
+    return Path(groups_base) / "groups.json"
+
+
+def _load_groups(groups_base):
+    path = _groups_file(groups_base)
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def _save_groups(groups_base, groups):
+    path = _groups_file(groups_base)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(groups, ensure_ascii=False, indent=2) + "\n")
+
+
+def _open_group_tab(herdr, label, cwd, tab_label, groups_base):
+    """グループの workspace に tab を足し、(workspace_id, tab_id, pane_id) を返す。
+
+    記録した workspace が閉じられていれば作り直す。作ったばかりの workspace は
+    最初から 1 tab あるので、それを 1 件目のタスクに使う。
+    """
+    groups = _load_groups(groups_base)
+    workspace_id = groups.get(label)
+    if workspace_id and herdr.workspace_exists(workspace_id):
+        tab_id, pane_id = herdr.create_tab(workspace_id, cwd, tab_label)
+    else:
+        workspace_id, tab_id, pane_id = herdr.create_workspace(cwd, label, tab_label)
+        groups[label] = workspace_id
+        _save_groups(groups_base, groups)
+    return workspace_id, tab_id, pane_id
+
+
+def _add_worktree(root, worktree, branch, pr):
+    if pr is None:
+        base_commit = _git(root, "rev-parse", "HEAD").strip()
+        _git(root, "worktree", "add", "-q", "-b", branch, worktree)
+        return base_commit
+    _git(root, "fetch", "-q", "origin", f"refs/pull/{int(pr)}/head")
+    base_commit = _git(root, "rev-parse", "FETCH_HEAD").strip()
+    _git(root, "worktree", "add", "-q", "-b", branch, worktree, base_commit)
+    return base_commit
+
+
+def dispatch(root, slug, herdr, base=BRIEFS_DIR, group=None, scope="repo", pr=None, groups_base=LOCKS_DIR):
     brief = _brief(root, slug, base)
     meta_path = _meta(root, slug, base)
+    label = group_label(group, scope, root) if group else None
     if not brief.exists():
         raise ValueError(f"brief がありません。先に brief-path で作成してください: {brief}")
     if not is_filled(brief.read_text()):
@@ -157,16 +211,28 @@ def dispatch(root, slug, herdr, base=BRIEFS_DIR):
 
     worktree = worktree_path(root, slug)
     branch = f"task/{slug}"
-    base_commit = _git(root, "rev-parse", "HEAD").strip()
-    _git(root, "worktree", "add", "-q", "-b", branch, worktree)
+    base_commit = _add_worktree(root, worktree, branch, pr)
     copied = _copy_local_claude_files(root, worktree)
 
-    rc, agent = herdr.launch(worktree, CHILD_PROMPT.format(brief=brief))
-    info = herdr.get(agent) if agent else None
+    workspace_id = tab_id = pane_id = None
+    if label:
+        repo = os.path.basename(root)
+        if pr is not None:
+            tab_label = f"{repo}#{int(pr)}"
+        else:
+            tab_label = slug if scope == "repo" else f"{repo}:{slug}"
+        workspace_id, tab_id, pane_id = _open_group_tab(herdr, label, worktree, tab_label, groups_base)
+
+    rc, agent = herdr.launch(worktree, CHILD_PROMPT.format(brief=brief), pane=pane_id)
+    if not workspace_id:
+        info = herdr.get(agent) if agent else None
+        workspace_id = (info or {}).get("workspace_id")
     meta = {
         "slug": slug,
         "agent": agent,
-        "workspace_id": (info or {}).get("workspace_id"),
+        "workspace_id": workspace_id,
+        "tab_id": tab_id,
+        "group": label,
         "worktree": worktree,
         "branch": branch,
         "base": base_commit,
@@ -230,7 +296,28 @@ def collect(root, slug, base=BRIEFS_DIR):
     return "\n".join(parts)
 
 
-def cleanup(root, slug, herdr, base=BRIEFS_DIR):
+def _close_task_place(herdr, meta, groups_base):
+    workspace_id = meta.get("workspace_id")
+    if not workspace_id:
+        return []
+    tab_id = meta.get("tab_id")
+    if tab_id:
+        messages = [f"herdr tab {tab_id} を" + ("閉じました" if herdr.close_tab(tab_id) else "閉じられませんでした")]
+        if herdr.tab_ids(workspace_id):
+            return messages
+    else:
+        messages = []
+    closed = herdr.close_workspace(workspace_id)
+    messages.append(f"herdr workspace {workspace_id} を" + ("閉じました" if closed else "閉じられませんでした"))
+    if meta.get("group"):
+        groups = _load_groups(groups_base)
+        if groups.get(meta["group"]) == workspace_id:
+            del groups[meta["group"]]
+            _save_groups(groups_base, groups)
+    return messages
+
+
+def cleanup(root, slug, herdr, base=BRIEFS_DIR, groups_base=LOCKS_DIR):
     meta_path = _meta(root, slug, base)
     if not meta_path.exists():
         raise ValueError(f"{slug} は dispatch されていません")
@@ -251,11 +338,7 @@ def cleanup(root, slug, herdr, base=BRIEFS_DIR):
         _git(root, "worktree", "remove", worktree)
         messages.append(f"worktree を削除しました: {worktree} (ブランチ {meta['branch']} は残しています)")
 
-    if meta.get("workspace_id"):
-        if herdr.close_workspace(meta["workspace_id"]):
-            messages.append(f"herdr workspace {meta['workspace_id']} を閉じました")
-        else:
-            messages.append(f"herdr workspace {meta['workspace_id']} を閉じられませんでした")
+    messages += _close_task_place(herdr, meta, groups_base)
 
     archive = _task_dir(root, base) / "archive"
     archive.mkdir(parents=True, exist_ok=True)
@@ -360,11 +443,43 @@ class HerdrWorkspaces:
         return proc.returncode == 0
 
 
+def _herdr_json(*args):
+    proc = subprocess.run(["herdr", *args], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise ValueError(f"herdr {' '.join(args)} が失敗しました: {proc.stderr.strip() or proc.stdout.strip()}")
+    return json.loads(proc.stdout)["result"]
+
+
 class Herdr:
-    def launch(self, directory, prompt):
-        proc = subprocess.run([str(HELPER), directory, prompt], stdout=subprocess.PIPE, text=True)
+    def launch(self, directory, prompt, pane=None):
+        cmd = [str(HELPER), *(["--pane", pane] if pane else []), directory, prompt]
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
         lines = proc.stdout.splitlines()
         return proc.returncode, (lines[0].strip() if lines else None)
+
+    def workspace_exists(self, workspace_id):
+        proc = subprocess.run(["herdr", "workspace", "get", workspace_id], capture_output=True, text=True)
+        return proc.returncode == 0 and '"error"' not in proc.stdout
+
+    def create_workspace(self, cwd, label, tab_label):
+        result = _herdr_json("workspace", "create", "--cwd", cwd, "--label", label, "--no-focus")
+        tab_id = result["tab"]["tab_id"]
+        subprocess.run(["herdr", "tab", "rename", tab_id, tab_label], capture_output=True)
+        return result["workspace"]["workspace_id"], tab_id, result["root_pane"]["pane_id"]
+
+    def create_tab(self, workspace_id, cwd, tab_label):
+        result = _herdr_json("tab", "create", "--workspace", workspace_id, "--cwd", cwd, "--label", tab_label)
+        return result["tab"]["tab_id"], result["root_pane"]["pane_id"]
+
+    def tab_ids(self, workspace_id):
+        try:
+            return [t["tab_id"] for t in _herdr_json("tab", "list", "--workspace", workspace_id)["tabs"]]
+        except (ValueError, KeyError, TypeError):
+            return []
+
+    def close_tab(self, tab_id):
+        proc = subprocess.run(["herdr", "tab", "close", tab_id], capture_output=True, text=True)
+        return proc.returncode == 0
 
     def get(self, name):
         proc = subprocess.run(["herdr", "agent", "get", name], capture_output=True, text=True)
@@ -385,8 +500,13 @@ def _parser():
     common.add_argument("--repo", default=os.getcwd(), help="対象リポジトリ (省略時は cwd)")
     parser = argparse.ArgumentParser(prog="orchestrate.sh")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("brief-path", "dispatch", "collect", "cleanup"):
+    for name in ("brief-path", "collect", "cleanup"):
         sub.add_parser(name, parents=[common]).add_argument("slug")
+    dispatch_parser = sub.add_parser("dispatch", parents=[common])
+    dispatch_parser.add_argument("slug")
+    dispatch_parser.add_argument("--group", help="子を tab として並べるグループ名 (省略時はタスクごとに workspace を作る)")
+    dispatch_parser.add_argument("--scope", choices=SCOPES, default="repo", help="グループの範囲 (既定: repo)")
+    dispatch_parser.add_argument("--pr", type=int, help="この PR の head から worktree を作る")
     sub.add_parser("status", parents=[common])
     sub.add_parser("hook-prompt")
     sub.add_parser("hook-session-end")
@@ -427,7 +547,7 @@ def main(argv=None):
             print(ensure_brief(root, args.slug))
             return 0
         if args.cmd == "dispatch":
-            rc, lines = dispatch(root, args.slug, herdr)
+            rc, lines = dispatch(root, args.slug, herdr, group=args.group, scope=args.scope, pr=args.pr)
             print("\n".join(lines))
             return rc
         if args.cmd == "status":

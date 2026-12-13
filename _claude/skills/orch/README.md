@@ -74,7 +74,7 @@ Claude が従う手順は [SKILL.md](SKILL.md) に書いてある。この READM
 | サブコマンド | 動作 |
 | --- | --- |
 | `brief-path <slug>` | brief のパスを表示する。ファイルがなければテンプレートを作る |
-| `dispatch <slug>` | brief の記入を確認し、worktree を作り、子を起動する。メタ情報を `<slug>.json` に保存する |
+| `dispatch <slug> [--group <name>] [--scope repo\|global] [--pr <番号>]` | brief の記入を確認し、worktree を作り、子を起動する。メタ情報を `<slug>.json` に保存する。グループと PR は下の「グループ」を参照 |
 | `status` | dispatch 中のタスクを `slug / 子の状態 / 結果の記入有無 / worktree` の形で一覧する |
 | `collect <slug>` | 結果欄、base からのコミット、変更ファイル、未コミットの変更を表示する |
 | `cleanup <slug>` | worktree を削除し、workspace を閉じ、brief とメタ情報を `archive/` に移す。未コミットの変更があれば拒否する。ブランチは残す |
@@ -86,6 +86,19 @@ Claude が従う手順は [SKILL.md](SKILL.md) に書いてある。この READM
 - その他: 失敗。
 
 slug に使えるのは `[a-z0-9-]` で、40 文字以内、先頭は英数字。
+
+## グループ
+
+`--group` を付けると、子を新しい workspace ではなく、グループの workspace の tab として起動する。
+
+| scope | workspace 名 | 使いどころ |
+| --- | --- | --- |
+| `repo`（既定） | `<group>:<repo>` | 同じ repo の実装や issue 対応を並べる |
+| `global` | `<group>` | PR レビューのように、repo をまたいで行為ごとにまとめる |
+
+- グループと workspace の対応は `~/.claude/state/orch/groups.json` に記録する。記録した workspace が閉じられていれば作り直す。
+- `--pr <番号>` を付けると、`origin` の `refs/pull/<番号>/head` を fetch し、その commit から `task/<slug>` の worktree を作る。tab 名は `<repo>#<番号>` になる。
+- `cleanup` はグループのタスクなら tab だけを閉じ、最後の tab を閉じたときに workspace も閉じる。
 
 ## brief
 

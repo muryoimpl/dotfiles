@@ -42,11 +42,19 @@ class FakeHerdr:
         self.agents = agents or {}
         self.launched = []
         self.closed = []
+        self.workspaces = {}
+        self.closed_tabs = []
+        self._next = 0
 
-    def launch(self, directory, prompt):
-        self.launched.append((directory, prompt))
+    def _id(self):
+        self._next += 1
+        return self._next
+
+    def launch(self, directory, prompt, pane=None):
+        self.launched.append((directory, prompt, pane))
         name = os.path.basename(directory)
-        self.agents.setdefault(name, {"agent_status": "working", "workspace_id": "w9"})
+        workspace_id = pane.split(":")[0] if pane else "w9"
+        self.agents.setdefault(name, {"agent_status": "working", "workspace_id": workspace_id})
         return self.launch_rc, name
 
     def get(self, name):
@@ -54,6 +62,30 @@ class FakeHerdr:
 
     def close_workspace(self, workspace_id):
         self.closed.append(workspace_id)
+        self.workspaces.pop(workspace_id, None)
+        return True
+
+    def workspace_exists(self, workspace_id):
+        return workspace_id in self.workspaces
+
+    def create_workspace(self, cwd, label, tab_label):
+        workspace_id = f"wg{self._id()}"
+        tab_id = f"{workspace_id}:t1"
+        self.workspaces[workspace_id] = {"label": label, "tabs": {tab_id: tab_label}}
+        return workspace_id, tab_id, f"{workspace_id}:p1"
+
+    def create_tab(self, workspace_id, cwd, tab_label):
+        n = self._id()
+        tab_id = f"{workspace_id}:t{n}"
+        self.workspaces[workspace_id]["tabs"][tab_id] = tab_label
+        return tab_id, f"{workspace_id}:p{n}"
+
+    def tab_ids(self, workspace_id):
+        return list(self.workspaces.get(workspace_id, {}).get("tabs", {}))
+
+    def close_tab(self, tab_id):
+        self.closed_tabs.append(tab_id)
+        self.workspaces[tab_id.split(":")[0]]["tabs"].pop(tab_id, None)
         return True
 
 
@@ -151,8 +183,9 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue((wt / "README.md").exists())
         self.assertEqual(git(wt, "branch", "--show-current").strip(), "task/demo")
-        directory, prompt = self.herdr.launched[0]
+        directory, prompt, pane = self.herdr.launched[0]
         self.assertEqual(directory, str(wt))
+        self.assertIsNone(pane)
         self.assertIn(self.brief, prompt)
         self.assertIn("## 結果", prompt)
         meta = json.loads((self.base / "app" / "demo.json").read_text())
@@ -269,6 +302,103 @@ class FakeWorkspaces:
         self.renames.append((workspace_id, label))
         self.labels[workspace_id] = label
         return True
+
+
+def add_pull_ref(repo, number, text):
+    """GitHub の refs/pull/<n>/head を持つ origin を作り、repo に origin として登録する。"""
+    origin = Path(repo).parent / f"{Path(repo).name}-origin"
+    if not origin.exists():
+        git(repo, "clone", "-q", "--bare", str(repo), str(origin))
+        git(repo, "remote", "add", "origin", str(origin))
+    work = Path(repo).parent / f"pr-{number}"
+    git(repo, "worktree", "add", "-q", "--detach", str(work))
+    (work / "PR.md").write_text(text)
+    git(work, "add", "PR.md")
+    git(work, "commit", "-q", "-m", f"pr {number}")
+    sha = git(work, "rev-parse", "HEAD").strip()
+    git(work, "push", "-q", str(origin), f"HEAD:refs/pull/{number}/head")
+    git(repo, "worktree", "remove", "--force", str(work))
+    return sha
+
+
+class GroupDispatchTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = make_repo(self.tmp.name)
+        self.base = Path(self.tmp.name) / "briefs"
+        self.groups = Path(self.tmp.name) / "orch"
+        self.herdr = FakeHerdr()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def dispatch(self, slug, repo=None, **kw):
+        repo = repo or self.repo
+        brief = orchestrate.ensure_brief(str(repo), slug, base=self.base)
+        fill(brief)
+        return orchestrate.dispatch(
+            str(repo), slug, self.herdr, base=self.base, groups_base=self.groups, **kw
+        )
+
+    def meta(self, slug, repo="app"):
+        return json.loads((self.base / repo / f"{slug}.json").read_text())
+
+    def test_repo_scope_reuses_workspace_and_adds_tabs(self):
+        self.dispatch("a", group="impl")
+        self.dispatch("b", group="impl")
+        a, b = self.meta("a"), self.meta("b")
+        self.assertEqual(a["workspace_id"], b["workspace_id"])
+        ws = self.herdr.workspaces[a["workspace_id"]]
+        self.assertEqual(ws["label"], "impl:app")
+        self.assertEqual(sorted(ws["tabs"].values()), ["a", "b"])
+        self.assertEqual(self.herdr.launched[1][2].split(":")[0], a["workspace_id"])
+
+    def test_repo_scope_separates_repositories(self):
+        other = make_repo(self.tmp.name, "other")
+        self.dispatch("a", group="impl")
+        self.dispatch("a", repo=other, group="impl")
+        self.assertNotEqual(self.meta("a")["workspace_id"], self.meta("a", "other")["workspace_id"])
+
+    def test_global_scope_shares_workspace_across_repositories(self):
+        other = make_repo(self.tmp.name, "other")
+        self.dispatch("review-app-1", group="review", scope="global")
+        self.dispatch("review-other-2", repo=other, group="review", scope="global")
+        ws_id = self.meta("review-app-1")["workspace_id"]
+        self.assertEqual(ws_id, self.meta("review-other-2", "other")["workspace_id"])
+        self.assertEqual(self.herdr.workspaces[ws_id]["label"], "review")
+
+    def test_recreates_workspace_when_recorded_one_is_gone(self):
+        self.dispatch("a", group="impl")
+        old = self.meta("a")["workspace_id"]
+        self.herdr.workspaces.pop(old)
+        self.dispatch("b", group="impl")
+        self.assertNotEqual(self.meta("b")["workspace_id"], old)
+
+    def test_pr_checks_out_pull_head_and_labels_tab(self):
+        sha = add_pull_ref(self.repo, 7, "pr seven\n")
+        self.dispatch("review-app-7", group="review", scope="global", pr=7)
+        meta = self.meta("review-app-7")
+        wt = Path(meta["worktree"])
+        self.assertEqual((wt / "PR.md").read_text(), "pr seven\n")
+        self.assertEqual(meta["base"], sha)
+        tabs = self.herdr.workspaces[meta["workspace_id"]]["tabs"]
+        self.assertEqual(tabs[meta["tab_id"]], "app#7")
+
+    def test_cleanup_closes_tab_and_last_tab_closes_workspace(self):
+        self.dispatch("a", group="impl")
+        self.dispatch("b", group="impl")
+        ws_id = self.meta("a")["workspace_id"]
+        orchestrate.cleanup(str(self.repo), "a", self.herdr, base=self.base, groups_base=self.groups)
+        self.assertIn(ws_id, self.herdr.workspaces)
+        self.assertEqual(self.herdr.closed, [])
+        orchestrate.cleanup(str(self.repo), "b", self.herdr, base=self.base, groups_base=self.groups)
+        self.assertEqual(self.herdr.closed, [ws_id])
+        self.dispatch("c", group="impl")
+        self.assertNotEqual(self.meta("c")["workspace_id"], ws_id)
+
+    def test_rejects_invalid_group(self):
+        with self.assertRaises(ValueError):
+            self.dispatch("a", group="Bad Group")
 
 
 class OwnerLockTest(unittest.TestCase):

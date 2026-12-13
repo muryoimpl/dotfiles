@@ -37,8 +37,13 @@ helper: `~/.claude/scripts/orchestrate.sh`（全サブコマンドで `--repo <d
 4. **dispatch する**:
 
    ```sh
-   ~/.claude/scripts/orchestrate.sh dispatch <slug>
+   ~/.claude/scripts/orchestrate.sh dispatch <slug> [--group <name>] [--scope repo|global] [--pr <番号>]
    ```
+
+   - `--group` を付けると、子はグループの workspace に tab として並ぶ。付けなければタスクごとに workspace を作る
+   - PR のレビュー: `--group review --scope global --pr <番号>`、slug は `review-<repo>-<番号>`。全 repo のレビューが 1 つの `review` workspace にまとまり、tab 名は `<repo>#<番号>` になる
+   - 同じ repo で実装や issue 対応を複数並べるとき: `--group impl` / `--group issue` (scope は既定の repo)。workspace 名は `<group>:<repo>`
+   - 1 件だけのタスクはグループを付けない
 
    - exit 0: 子が起動し、指示を送信済み
    - exit 3: 子は承認ダイアログ待ち。出力に再送のコマンドが出るので、ユーザーに承認を促して伝える

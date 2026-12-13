@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 # herdr で <dir> 用の workspace を作り、claude を起動して任意の task 文字列を送信する。
 # tmux 版 (claude-in-new-window.sh) の herdr 相当。
-# 使い方: claude-in-herdr.sh <dir> [<task>]
+# 使い方: claude-in-herdr.sh [--pane <pane_id>] <dir> [<task>]
+# --pane を渡すと workspace を作らず、その既存 pane で claude を起動する
+# (orchestrate のグループで、既存 workspace に足した tab を使うため)。
 # 成功時は stdout に作成した agent 名を出力する。
 set -u
+
+PANE=""
+if [ "${1:-}" = "--pane" ]; then
+  PANE="${2:-}"
+  shift 2
+fi
 
 DIR="${1:-}"
 TASK="${2:-}"
 
 if [ -z "$DIR" ]; then
-  echo "usage: $0 <dir> [<task>]" >&2
+  echo "usage: $0 [--pane <pane_id>] <dir> [<task>]" >&2
   exit 1
 fi
 
@@ -41,10 +49,12 @@ while herdr agent get "$NAME" >/dev/null 2>&1; do
   n=$((n + 1))
 done
 
-# workspace 単位で切ることで sidebar の状態ロールアップ (blocked/done) が効く。
-created=$(herdr workspace create --cwd "$DIR" --label "$LABEL" --no-focus) || exit 1
-PANE=$(printf '%s' "$created" | jq -r '.result.root_pane.pane_id')
-[ -n "$PANE" ] && [ "$PANE" != "null" ] || { echo "pane_id を取得できませんでした" >&2; exit 1; }
+if [ -z "$PANE" ]; then
+  # workspace 単位で切ることで sidebar の状態ロールアップ (blocked/done) が効く。
+  created=$(herdr workspace create --cwd "$DIR" --label "$LABEL" --no-focus) || exit 1
+  PANE=$(printf '%s' "$created" | jq -r '.result.root_pane.pane_id')
+  [ -n "$PANE" ] && [ "$PANE" != "null" ] || { echo "pane_id を取得できませんでした" >&2; exit 1; }
+fi
 
 # agent start は「対話プロンプトに戻っている shell pane」を要求するが、
 # workspace create は shell の初期化完了を待たずに返る。
