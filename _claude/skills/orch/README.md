@@ -10,6 +10,7 @@ Claude が従う手順は [SKILL.md](SKILL.md) に書いてある。この READM
 - **独立したタスクを並列に進める**: 子ごとに worktree と workspace を分けるので、ファイルがぶつからない。
 - **子が調査をやり直す無駄をなくす**: 主が調べた結果を brief ファイルで渡す。子は brief に書いてある調査を繰り返さない。
 - **依頼と完了報告を 1 か所に残す**: brief は主と子の契約書になる。主が依頼内容を書き、子が同じファイルの結果欄に完了報告を書く。
+- **作業の種類ごとに workspace をまとめる**: グループを使うと、子は新しい workspace ではなく、グループの workspace の tab として並ぶ。PR レビューは全 repo 共通の `review` workspace に PR ごとの tab として、実装や issue 対応は repo ごとの workspace にまとまるので、sidebar が散らからない（詳しくは「グループ」）。
 
 ## 全体像
 
