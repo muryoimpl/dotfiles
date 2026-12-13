@@ -21,6 +21,7 @@ helper: `~/.claude/scripts/orchestrate.sh`（全サブコマンドで `--repo <d
 
 1. **slug を決める**: `[a-z0-9-]`、40 文字以内。例: `order-csv-export`
    - ブランチ `task/<slug>` と worktree `<repo>-<slug>`（main worktree と同じ階層）が作られる
+   - 子をどの workspace に置くか（グループの有無・グループ名・scope、手順 4 参照）もここで決める。依頼から判断できなければ、調査を始める前にユーザーに訊く。この段階なら訊いても作業は止まらない
 2. **調査する**: 子がやり直さずに済むよう、関連ファイル、再利用できる実装、テストの手本を特定する。広い探索には Explore subagent を使ってよい
 3. **brief を書く**:
 
