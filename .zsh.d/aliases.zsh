@@ -143,8 +143,9 @@ alias gwt='_gwt'
 
 # ~/.claude/prompt_history.jsonl からプロンプト概要とセッション ID を peco で選び、
 # 選択した session_id を標準出力する。例) claude --resume $(csid)
-# デフォルトは現在のカレントディレクトリ ($PWD) で実行したエントリのみに絞り込む。
-# 全件から選びたいときは `-a` / `--all` を渡す。
+# デフォルトは main worktree のルートとその配下、兄弟 worktree (<root>-*) で実行したエントリに絞り込む。
+# git 管理外では $PWD で実行したエントリだけになる。
+# `-d` / `--dir` は $PWD で実行したエントリだけ、`-a` / `--all` は全件から選ぶ。
 # 1 session につき最新プロンプトを親行、最初のプロンプトを `└` でぶら下げた 2 行を出す。
 # 最新プロンプトは `y` / `commit して` のように無内容になりがちで作業内容が判別できない
 # ため、主題を含む最初のプロンプトでも peco で検索できるようにしている。
@@ -156,11 +157,18 @@ _csid() {
   local hist="$HOME/.claude/prompt_history.jsonl"
   [[ -f "$hist" ]] || { print -u2 "no history: $hist"; return 1; }
 
-  local all=0
+  local all=0 root=""
   case "${1:-}" in
     -a|--all) all=1 ;;
-    '') ;;
-    *) print -u2 "usage: csid [-a|--all]"; return 1 ;;
+    -d|--dir) ;;
+    '')
+      # orchestrate の子は兄弟 worktree <repo>-<slug> を cwd に起動するため、
+      # main worktree のルートを基準に、その配下と <root>-* もまとめて対象にする
+      local common
+      common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
+        root=${common:h}
+      ;;
+    *) print -u2 "usage: csid [-a|--all|-d|--dir]"; return 1 ;;
   esac
 
   # tac で新しい順に流し込むので、session ごとに awk が最初に見た行が最新プロンプト、
@@ -168,8 +176,14 @@ _csid() {
   local rows
   rows=$(
     tac -- "$hist" |
-      jq -r --arg pwd "$PWD" --argjson all "$all" '
-        select($all == 1 or .cwd == $pwd) |
+      jq -r --arg pwd "$PWD" --argjson all "$all" --arg root "$root" '
+        select(
+          $all == 1 or
+          (if $root == "" then .cwd == $pwd
+           else (.cwd // "") as $c |
+             $c == $root or ($c | startswith($root + "/")) or ($c | startswith($root + "-"))
+           end)
+        ) |
         [
           .timestamp,
           .session_id,
@@ -196,6 +210,8 @@ _csid() {
   if [[ -z "$rows" ]]; then
     if (( all )); then
       print -u2 "no entry in $hist"
+    elif [[ -n "$root" ]]; then
+      print -u2 "no entry for $root and its worktrees (use 'csid -a' for all)"
     else
       print -u2 "no entry for $PWD (use 'csid -a' for all)"
     fi
