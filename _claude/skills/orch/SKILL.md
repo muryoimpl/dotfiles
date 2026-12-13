@@ -1,9 +1,9 @@
 ---
-name: orchestrate
-description: "主 Claude が調査結果を brief にまとめ、タスクごとの git worktree と herdr workspace で子 Claude を起動して委譲し、後で結果を回収・検証する。以下の場合に発動: (1) ユーザーが /orchestrate <task> と入力した時、(2) 「子に任せて」「並列で進めて」「別 workspace でやって」など委譲を依頼された時、(3) 「状況は？」「子の結果を確認して」など委譲済みタスクの回収を依頼された時。HERDR_ENV=1 の環境でのみ動作する。"
+name: orch
+description: "主 Claude が調査結果を brief にまとめ、タスクごとの git worktree と herdr workspace で子 Claude を起動して委譲し、後で結果を回収・検証する。以下の場合に発動: (1) ユーザーが /orch <task> と入力した時、(2) 「子に任せて」「並列で進めて」「別 workspace でやって」など委譲を依頼された時、(3) 「状況は？」「子の結果を確認して」など委譲済みタスクの回収を依頼された時。HERDR_ENV=1 の環境でのみ動作する。"
 ---
 
-# orchestrate
+# orch
 
 主 Claude はタスクの受付・調査・検証を担い、実装は子 Claude に任せる。
 主の調査結果は brief ファイルで子に渡し、子が同じ調査をやり直す無駄をなくす。

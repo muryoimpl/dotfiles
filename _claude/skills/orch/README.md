@@ -1,4 +1,4 @@
-# orchestrate skill
+# orch skill
 
 主となる Claude Code（以下「主」）がタスクを受け付けて調査し、実装は herdr workspace 上で起動した別の Claude Code（以下「子」）に任せる。この skill は、その構成を手順と helper スクリプトにまとめたもの。
 
@@ -15,7 +15,7 @@ Claude が従う手順は [SKILL.md](SKILL.md) に書いてある。この READM
 
 ```
  ユーザー
-   │ /orchestrate <タスク>
+   │ /orch <タスク>
    ▼
  主 Claude ──────────── 調査 ──▶ brief を書く (~/.claude/state/briefs/<repo>/<slug>.md)
    │ orchestrate.sh dispatch <slug>
@@ -40,10 +40,10 @@ Claude が従う手順は [SKILL.md](SKILL.md) に書いてある。この READM
 主にタスクを依頼する。
 
 ```
-/orchestrate 注文 API に CSV エクスポートを追加して
+/orch 注文 API に CSV エクスポートを追加して
 ```
 
-`/orchestrate` を付けなくても、「子に任せて」「並列で進めて」と書けば skill が発動する。
+`/orch` を付けなくても、「子に任せて」「並列で進めて」と書けば skill が発動する。
 
 依頼を受けた主は次の順で動く。
 
@@ -67,7 +67,7 @@ Claude が従う手順は [SKILL.md](SKILL.md) に書いてある。この READM
 
 ## helper スクリプト
 
-`~/.claude/scripts/orchestrate.sh <サブコマンド> [--repo <dir>]`
+`~/.claude/scripts/orch.sh <サブコマンド> [--repo <dir>]`
 
 `--repo` を省略すると cwd のリポジトリを対象にする。主とは別のリポジトリを子に担当させるときに `--repo` を指定する。
 
@@ -108,9 +108,9 @@ slug に使えるのは `[a-z0-9-]` で、40 文字以内、先頭は英数字�
 
 | パス | 役割 |
 | --- | --- |
-| `_claude/skills/orchestrate/SKILL.md` | 主 Claude が従う手順 |
-| `_claude/scripts/orchestrate.sh` | 入口。`HERDR_ENV` と python3 の有無を確認する |
-| `_claude/scripts/lib/orchestrate.py` | 実体 |
+| `_claude/skills/orch/SKILL.md` | 主 Claude が従う手順 |
+| `_claude/scripts/orch.sh` | 入口。`HERDR_ENV` と python3 の有無を確認する |
+| `_claude/scripts/lib/orch.py` | 実体 |
 | `_claude/scripts/lib/test_orchestrate.py` | 単体テスト |
 | `_claude/scripts/claude-in-herdr.sh` | workspace の作成と子の起動（既存の helper を再利用） |
 | `_claude/settings.json` | 子が brief を承認なしで読み書きできるよう、`Edit` / `Read(~/.claude/state/briefs/**)` を許可 |
