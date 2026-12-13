@@ -18,6 +18,8 @@ from pathlib import Path
 from learning import project_root
 
 BRIEFS_DIR = Path.home() / ".claude" / "state" / "briefs"
+LOCKS_DIR = Path.home() / ".claude" / "state" / "orch"
+OWNER_WORKSPACE_LABEL = "orchestrate"
 HELPER = Path.home() / ".claude" / "scripts" / "claude-in-herdr.sh"
 
 # worktree には git 管理のファイルしか入らないが、子は担当 repo の
@@ -31,6 +33,8 @@ LOCAL_CLAUDE_PATHS = [
 ]
 
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+_WORKSPACE_ID = re.compile(r"[A-Za-z0-9_-]+")
+_ORCH_PROMPT = re.compile(r"/orch(\s|$)")
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 TEMPLATE = """# {slug}
@@ -263,6 +267,99 @@ def cleanup(root, slug, herdr, base=BRIEFS_DIR):
     return messages
 
 
+def _owner_lock(workspace_id, base):
+    if not _WORKSPACE_ID.fullmatch(workspace_id or ""):
+        raise ValueError(f"herdr の workspace ID が不正です: {workspace_id!r}")
+    return Path(base) / f"owner-{workspace_id}.json"
+
+
+def acquire_owner(workspace_id, session_id, pane_id, pane_alive, workspaces, base=LOCKS_DIR):
+    """1 つの herdr workspace で /orch の主になれるセッションを 1 つに限り、workspace 名を変える。
+
+    主の pane が閉じられていれば、SessionEnd hook が走らずに残った lock とみなして引き継ぐ。
+    その場合 workspace 名は既に変わっているので、前の lock が記録した元の名前を引き継ぐ。
+    """
+    path = _owner_lock(workspace_id, base)
+    original_label = None
+    if path.exists():
+        lock = _load_meta(path)
+        if lock.get("session_id") == session_id:
+            return
+        if pane_alive(lock.get("pane_id")):
+            raise ValueError(
+                f"herdr workspace {workspace_id} では別の主 Claude (pane {lock.get('pane_id')}) が"
+                " /orch を使用中です。そのセッションで続けるか、別の workspace で実行してください"
+            )
+        original_label = lock.get("original_label")
+    else:
+        original_label = workspaces.label(workspace_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = {
+        "session_id": session_id,
+        "pane_id": pane_id,
+        "original_label": original_label,
+        "acquired_at": datetime.datetime.now().isoformat(timespec="seconds"),
+    }
+    path.write_text(json.dumps(lock, ensure_ascii=False, indent=2) + "\n")
+    workspaces.rename(workspace_id, OWNER_WORKSPACE_LABEL)
+
+
+def release_owner(workspace_id, session_id, workspaces, base=LOCKS_DIR):
+    path = _owner_lock(workspace_id, base)
+    if not path.exists():
+        return
+    lock = _load_meta(path)
+    if lock.get("session_id") != session_id:
+        return
+    path.unlink()
+    if lock.get("original_label"):
+        workspaces.rename(workspace_id, lock["original_label"])
+
+
+def prompt_hook(hook_input, env, pane_alive, workspaces, base=LOCKS_DIR):
+    workspace_id = env.get("HERDR_WORKSPACE_ID")
+    if not workspace_id or not _ORCH_PROMPT.match(hook_input.get("prompt") or ""):
+        return None
+    try:
+        acquire_owner(
+            workspace_id, hook_input.get("session_id"), env.get("HERDR_PANE_ID"), pane_alive, workspaces, base
+        )
+    except ValueError as e:
+        return {"decision": "block", "reason": str(e)}
+    return None
+
+
+def claim_from_env(env, pane_alive, workspaces, base=LOCKS_DIR):
+    # 「子に任せて」のように自然文で skill が起動すると prompt hook では検出できないため、
+    # brief-path / dispatch でも同じ lock を確かめる。
+    workspace_id = env.get("HERDR_WORKSPACE_ID")
+    session_id = env.get("CLAUDE_CODE_SESSION_ID")
+    if workspace_id and session_id:
+        acquire_owner(workspace_id, session_id, env.get("HERDR_PANE_ID"), pane_alive, workspaces, base)
+
+
+def pane_alive(pane_id):
+    if not pane_id:
+        return False
+    proc = subprocess.run(["herdr", "pane", "get", pane_id], capture_output=True, text=True)
+    return proc.returncode == 0 and "pane_not_found" not in proc.stdout
+
+
+class HerdrWorkspaces:
+    def label(self, workspace_id):
+        proc = subprocess.run(["herdr", "workspace", "get", workspace_id], capture_output=True, text=True)
+        if proc.returncode != 0:
+            return None
+        try:
+            return json.loads(proc.stdout)["result"]["workspace"]["label"]
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def rename(self, workspace_id, label):
+        proc = subprocess.run(["herdr", "workspace", "rename", workspace_id, label], capture_output=True, text=True)
+        return proc.returncode == 0
+
+
 class Herdr:
     def launch(self, directory, prompt):
         proc = subprocess.run([str(HELPER), directory, prompt], stdout=subprocess.PIPE, text=True)
@@ -291,13 +388,40 @@ def _parser():
     for name in ("brief-path", "dispatch", "collect", "cleanup"):
         sub.add_parser(name, parents=[common]).add_argument("slug")
     sub.add_parser("status", parents=[common])
+    sub.add_parser("hook-prompt")
+    sub.add_parser("hook-session-end")
     return parser
+
+
+def _run_hook(cmd):
+    try:
+        hook_input = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    if not isinstance(hook_input, dict):
+        return 0
+    if cmd == "hook-prompt":
+        out = prompt_hook(hook_input, os.environ, pane_alive, HerdrWorkspaces())
+        if out:
+            print(json.dumps(out, ensure_ascii=False))
+        return 0
+    workspace_id = os.environ.get("HERDR_WORKSPACE_ID")
+    if workspace_id:
+        try:
+            release_owner(workspace_id, hook_input.get("session_id"), HerdrWorkspaces())
+        except ValueError:
+            pass
+    return 0
 
 
 def main(argv=None):
     args = _parser().parse_args(argv)
+    if args.cmd.startswith("hook-"):
+        return _run_hook(args.cmd)
     herdr = Herdr()
     try:
+        if args.cmd in ("brief-path", "dispatch"):
+            claim_from_env(os.environ, pane_alive, HerdrWorkspaces())
         root = resolve_root(args.repo)
         if args.cmd == "brief-path":
             print(ensure_brief(root, args.slug))

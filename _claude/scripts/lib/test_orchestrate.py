@@ -257,5 +257,162 @@ class StatusCollectCleanupTest(unittest.TestCase):
         self.assertEqual(self.herdr.closed, [])
 
 
+class FakeWorkspaces:
+    def __init__(self, labels=None):
+        self.labels = labels or {"w9": "dotfiles", "w3": "tods"}
+        self.renames = []
+
+    def label(self, workspace_id):
+        return self.labels.get(workspace_id)
+
+    def rename(self, workspace_id, label):
+        self.renames.append((workspace_id, label))
+        self.labels[workspace_id] = label
+        return True
+
+
+class OwnerLockTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name) / "orch"
+        self.alive = {"w9:p1", "w9:p2"}
+        self.ws = FakeWorkspaces()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def acquire(self, session, pane, workspace="w9"):
+        return orchestrate.acquire_owner(
+            workspace, session, pane, lambda p: p in self.alive, self.ws, base=self.base
+        )
+
+    def release(self, session, workspace="w9"):
+        orchestrate.release_owner(workspace, session, self.ws, base=self.base)
+
+    def test_renames_workspace_and_restores_on_release(self):
+        self.acquire("s1", "w9:p1")
+        self.assertEqual(self.ws.labels["w9"], "orchestrate")
+        self.release("s1")
+        self.assertEqual(self.ws.labels["w9"], "dotfiles")
+
+    def test_reacquire_does_not_rename_again(self):
+        self.acquire("s1", "w9:p1")
+        self.acquire("s1", "w9:p1")
+        self.assertEqual(self.ws.renames, [("w9", "orchestrate")])
+
+    def test_takeover_keeps_original_label(self):
+        self.acquire("s1", "w9:p1")
+        self.alive.discard("w9:p1")
+        self.acquire("s2", "w9:p2")
+        self.release("s2")
+        self.assertEqual(self.ws.labels["w9"], "dotfiles")
+
+    def test_refused_session_does_not_rename(self):
+        self.acquire("s1", "w9:p1")
+        with self.assertRaises(ValueError):
+            self.acquire("s2", "w9:p2")
+        self.assertEqual(self.ws.renames, [("w9", "orchestrate")])
+
+    def test_first_session_becomes_owner(self):
+        self.acquire("s1", "w9:p1")
+        lock = json.loads((self.base / "owner-w9.json").read_text())
+        self.assertEqual(lock["session_id"], "s1")
+        self.assertEqual(lock["pane_id"], "w9:p1")
+
+    def test_owner_can_acquire_again(self):
+        self.acquire("s1", "w9:p1")
+        self.acquire("s1", "w9:p1")
+
+    def test_other_session_in_same_workspace_is_refused(self):
+        self.acquire("s1", "w9:p1")
+        with self.assertRaisesRegex(ValueError, "w9:p1"):
+            self.acquire("s2", "w9:p2")
+
+    def test_other_workspace_is_independent(self):
+        self.acquire("s1", "w9:p1")
+        self.acquire("s2", "w3:p1", workspace="w3")
+
+    def test_takes_over_when_owner_pane_is_gone(self):
+        self.acquire("s1", "w9:p1")
+        self.alive.discard("w9:p1")
+        self.acquire("s2", "w9:p2")
+        lock = json.loads((self.base / "owner-w9.json").read_text())
+        self.assertEqual(lock["session_id"], "s2")
+
+    def test_release_only_by_owner(self):
+        self.acquire("s1", "w9:p1")
+        self.release("s2")
+        self.assertTrue((self.base / "owner-w9.json").exists())
+        self.assertEqual(self.ws.labels["w9"], "orchestrate")
+        self.release("s1")
+        self.assertFalse((self.base / "owner-w9.json").exists())
+
+    def test_rejects_unsafe_workspace_id(self):
+        with self.assertRaises(ValueError):
+            self.acquire("s1", "w9:p1", workspace="../x")
+
+
+class PromptHookTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name) / "orch"
+        self.alive = {"w9:p1", "w9:p2"}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def hook(self, prompt, session, pane="w9:p1", workspace="w9"):
+        return orchestrate.prompt_hook(
+            {"session_id": session, "prompt": prompt},
+            {"HERDR_WORKSPACE_ID": workspace, "HERDR_PANE_ID": pane},
+            lambda p: p in self.alive,
+            FakeWorkspaces(),
+            base=self.base,
+        )
+
+    def test_ignores_other_prompts(self):
+        self.assertIsNone(self.hook("/orchestra", "s1"))
+        self.assertIsNone(self.hook("orch して", "s1"))
+        self.assertFalse((self.base / "owner-w9.json").exists())
+
+    def test_orch_claims_ownership(self):
+        self.assertIsNone(self.hook("/orch 注文 API", "s1"))
+        self.assertTrue((self.base / "owner-w9.json").exists())
+
+    def test_blocks_second_session(self):
+        self.hook("/orch a", "s1")
+        out = self.hook("/orch", "s2", pane="w9:p2")
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("w9:p1", out["reason"])
+
+    def test_noop_outside_herdr(self):
+        out = orchestrate.prompt_hook(
+            {"session_id": "s1", "prompt": "/orch x"}, {}, lambda p: True, FakeWorkspaces(), base=self.base
+        )
+        self.assertIsNone(out)
+
+
+class ClaimFromEnvTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name) / "orch"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def claim(self, session, pane):
+        env = {"HERDR_WORKSPACE_ID": "w9", "HERDR_PANE_ID": pane, "CLAUDE_CODE_SESSION_ID": session}
+        orchestrate.claim_from_env(env, lambda p: True, FakeWorkspaces(), base=self.base)
+
+    def test_refuses_when_other_session_owns_workspace(self):
+        self.claim("s1", "w9:p1")
+        with self.assertRaises(ValueError):
+            self.claim("s2", "w9:p2")
+
+    def test_skips_without_session_id(self):
+        orchestrate.claim_from_env({"HERDR_WORKSPACE_ID": "w9"}, lambda p: True, FakeWorkspaces(), base=self.base)
+        self.assertFalse((self.base / "owner-w9.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -113,7 +113,7 @@ slug に使えるのは `[a-z0-9-]` で、40 文字以内、先頭は英数字�
 | `_claude/scripts/lib/orch.py` | 実体 |
 | `_claude/scripts/lib/test_orchestrate.py` | 単体テスト |
 | `_claude/scripts/claude-in-herdr.sh` | workspace の作成と子の起動（既存の helper を再利用） |
-| `_claude/settings.json` | 子が brief を承認なしで読み書きできるよう、`Edit` / `Read(~/.claude/state/briefs/**)` を許可 |
+| `_claude/settings.json` | 子が brief を承認なしで読み書きできるよう、`Edit` / `Read(~/.claude/state/briefs/**)` を許可。主を 1 つに限る hook（`hook-prompt` / `hook-session-end`）を登録 |
 
 実行時に作られるファイルは次のとおり。
 
@@ -138,6 +138,11 @@ slug に使えるのは `[a-z0-9-]` で、40 文字以内、先頭は英数字�
 ## 注意点と制約
 
 - **herdr 専用**: `HERDR_ENV=1` の環境でのみ動く。tmux には対応していない。
+- **主は 1 workspace に 1 つ**: 最初に `/orch` を使ったセッションが、その workspace の主として `~/.claude/state/orch/owner-<workspace ID>.json` に記録される。
+  - 主がいる間、workspace 名は `orchestrate` になる。元の名前は lock に記録し、lock を解放するときに戻す。
+  - 同じ workspace の別セッションが `/orch` を入力すると、UserPromptSubmit hook（`orchestrate.sh hook-prompt`）がブロックする。
+  - 自然文で skill が起動した場合に備え、`brief-path` / `dispatch` も同じ lock を確かめて拒否する。
+  - lock は主のセッション終了時に SessionEnd hook（`orchestrate.sh hook-session-end`）が消す。主の pane が閉じられていれば、残った lock は次のセッションが引き継ぐ。
 - **承認はユーザーが行う**: permission mode の既定が plan なら、子は計画を立てたあと承認待ち（`blocked`）で止まる。
   - 承認はユーザーが該当の workspace で行う。
   - 主が `send-keys` で代わりに承認することは禁止している（auto mode classifier にも拒否される）。

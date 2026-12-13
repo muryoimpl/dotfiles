@@ -100,4 +100,5 @@ helper: `~/.claude/scripts/orchestrate.sh`（全サブコマンドで `--repo <d
   - `status` で `blocked` を見つけたら、どの workspace の承認待ちかをユーザーに伝える
 - 主で未コミットの変更は子には見えない。子は dispatch 時点の HEAD から分岐する
 - Rails などで test DB やポートを共有するタスクを並列に動かすと衝突する。brief の前提に、使う DB 名やポートを書いておく
+- 1 つの herdr workspace で主になれるのは 1 セッションだけ。別の主がいる workspace では `/orch` が hook でブロックされ、`brief-path` / `dispatch` も拒否される。その旨をユーザーに伝え、lock を消して回避しない
 - `git worktree add` を Bash tool で直接実行しないこと。`on-worktree-add.sh` hook が別の委譲を起動してしまう。worktree の作成は必ず dispatch に任せる
